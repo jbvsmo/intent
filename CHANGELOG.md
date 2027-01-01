@@ -1,6 +1,11 @@
 # Changelog
 
-## Unreleased
+## 0.7.0 (2027-01-01)
+
+The last choice is the one the story ends on: five fixes from [PR #6](https://github.com/jbvsmo/intent/pull/6) by
+@computationalcore, on the points PR #5 tells its story from. Two things change for code: a `page` of your own has to pass
+on `keyup` too, and a choice made with a pointer is told at once, so a field has to be marked private before it is used.
+13.9 KB minified and gzipped.
 
 - **a draft deleted letter by letter is an erased draft**, as one deleted at once was. One the page takes away itself,
   as after sending, is none.
