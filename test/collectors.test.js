@@ -479,7 +479,7 @@ test("hover: a pointer resting on what it just clicked is not a hover rest", () 
 test("stop: what was still waiting to be recorded is dropped", () => {
   const { page, core, c } = setup();
   const sel = el(), link = el();
-  page.controls.set(sel, ctl(sel, { type: "select", label: "Plan", value: "Pro" }));
+  page.controls.set(sel, ctl(sel, { type: "value", label: "Seats", value: "3" }));
   page.actions.set(link, { label: "FAQ", context: null, nav: null, link: true });
   page.sel = { text: "refund policy", container: el(), context: null };
   page.change(sel); page.click(link); page.fire("selectionchange");
@@ -518,7 +518,254 @@ test("choices: a choice without a value is no choice", () => {
 test("choices: one that waits is not told when its field became private in the meantime", () => {
   const { page, core } = setup();
   const month = el();
-  page.controls.set(month, ctl(month, { type: "select", label: "Month", value: "04" }));
+  page.controls.set(month, ctl(month, { type: "value", label: "Month", value: "04" }));
   page.change(month); page.ignored.add(month); page.change(month); page.advance(1000);
   assert.deepEqual(points(core).slice(1), []);
+});
+
+test("edits: a draft erased letter by letter is an erased draft, once; a short word is not", () => {
+  const { page, core } = setup();
+  const q = el();
+  const at = (len) => { page.controls.set(q, ctl(q, { label: "Question", len, filled: len > 0 })); page.input(q); };
+  const write = (n) => { for (let i = 1; i <= n; i++) { page.key(q, "x"); at(i); } };
+  const erase = (n) => { for (let i = n - 1; i >= 0; i--) { page.key(q, "Backspace"); at(i); } };
+  write(10); erase(10);
+  assert.deepEqual([core.features().draftsErased, core.packet().points[1].detail], [1, "started and erased a draft in Question"]);
+  assert.ok(cues(core).includes("erased"));
+  write(3); erase(3);
+  assert.equal(core.features().draftsErased, 1, "three letters are no draft, whatever stood there before");
+  write(10); erase(10);
+  assert.equal(core.features().draftsErased, 2);
+  page.fire("focusout", { target: q }); at(10); erase(10);
+  assert.equal(core.features().draftsErased, 2, "text that was already there");
+});
+
+test("edits: a draft is erased also when the field is empty before the key that emptied it is heard", () => {
+  const { page, core } = setup();
+  const q = el(), holds = (len) => page.controls.set(q, ctl(q, { label: "Message", len, filled: len > 0 }));
+  holds(0);
+  for (let i = 1; i <= 10; i++) { page.key(q, "x"); holds(i); page.input(q); }
+  holds(0); page.key(q, "Backspace"); page.input(q);
+  assert.equal(core.features().draftsErased, 1);
+  page.key(q, "Backspace"); page.input(q);
+  assert.equal(core.features().draftsErased, 1, "nothing left to erase");
+});
+
+test("edits: a draft that was sent is not erased by what is typed after it, with a form or without one", () => {
+  for (const inForm of [true, false]) {
+    const { page, core } = setup();
+    const q = el(), form = el(), send = el();
+    const holds = (len) => page.controls.set(q, ctl(q, { label: "Message", len, filled: len > 0 }));
+    const at = (len, key) => { page.key(q, key); holds(len); page.input(q); };
+    if (inForm) { page.forms.set(q, form); page.forms.set(form, form); }
+    page.actions.set(send, { label: "Send", context: null, nav: null });
+    holds(0); page.active = q;
+    for (let i = 1; i <= 11; i++) at(i, "x");
+    page.fire("focusout", { target: q }); page.active = send; page.click(send);
+    if (inForm) page.fire("submit", { target: form });
+    holds(0); page.active = q;                                // the page empties the field, no event says so
+    for (const n of [1, 2, 3, 4, 5, 6, 7, 6, 7]) at(n, "x");
+    for (let i = 6; i >= 0; i--) at(i, "Backspace");
+    assert.equal(core.features().draftsErased, 0, "seven letters are no draft");
+    for (let i = 1; i <= 10; i++) at(i, "x");
+    for (let i = 9; i >= 0; i--) at(i, "Backspace");
+    assert.equal(core.features().draftsErased, 1, "ten are");
+  }
+});
+
+test("choices: a choice is told at once, where it was made, before what comes next; input and change are one", () => {
+  const { page, core } = setup();
+  const pro = el(), team = el(), billing = el(), faq = el(), pay = el(), form = el();
+  page.controls.set(pro, ctl(pro, { type: "radio", label: "Pro", value: "Pro", group: "Plan tier" }));
+  page.controls.set(team, ctl(team, { type: "radio", label: "Team", value: "Team", group: "Plan tier" }));
+  page.actions.set(billing, { label: "Billing", context: null, nav: "tab" });
+  page.actions.set(pay, { label: "Pay", context: null, nav: null });
+  page.actions.set(faq, { label: "FAQ", context: null, nav: null, link: true });
+  const seen = []; core.on("point", (p) => seen.push(p.detail || p.kind + " " + p.label));
+  const pick = (e) => { page.input(e); page.change(e); };
+  pick(pro);
+  assert.deepEqual(seen.splice(0), ["chose Pro in Plan tier"], "no wait");
+  page.advance(100); pick(team); page.advance(100); pick(pro); page.click(billing);
+  assert.deepEqual(core.packet().points.slice(1).map((p) => p.detail || p.kind + " " + p.label), ["chose Team in Plan tier", "chose Pro in Plan tier", "navigated Billing"], "it ends on Pro");
+  assert.equal(core.features().changes, 3);
+  page.click(faq); page.advance(80); page.click(pay); page.advance(70); page.go("Faq"); page.advance(500);
+  assert.deepEqual(core.packet().points.slice(-2).map((p) => p.kind + " " + p.label), ["clicked Pay", "navigated Faq"], "a link that leads to a view is told once, whatever was clicked meanwhile");
+  page.forms.set(pro, form); page.formLabels.set(form, "Order");
+  page.input(pro); page.go("Billing"); page.change(pro); page.go("Faq");
+  assert.equal(core.features().formsAbandoned, 1, "left once");
+});
+
+test("choices: a page of one's own is only asked to cancel what it handed out", () => {
+  const page = new FakePage(), core = createCore({ now: () => page.now() });
+  page.soon = (fn, ms) => { const id = ++page.ids; page.timers.set(id, { fn, at: page.t + ms }); return { cancel: () => page.timers.delete(id) }; };
+  page.cancel = (h) => h.cancel();
+  createCollectors(core, page);
+  const seats = el();
+  page.controls.set(seats, ctl(seats, { type: "value", label: "Seats", value: "3" }));
+  page.change(seats); page.change(seats); page.fire("selectionchange"); page.advance(500);
+  assert.equal(core.features().changes, 1);
+});
+
+test("choices: only what was taken back can be told again; a field that is left again tells nothing new", () => {
+  const { page, core } = setup();
+  const renew = el(), search = el(), save = el();
+  page.controls.set(renew, ctl(renew, { type: "checkbox", label: "Auto-renew", value: false }));
+  page.controls.set(search, ctl(search, { label: "Search", len: 4, filled: true, value: "knee" }));
+  page.actions.set(save, { label: "Save", context: null, nav: null });
+  const told = () => core.packet().points.slice(1).map((p) => p.detail || p.label);
+  const leave = () => page.fire("focusout", { target: search });
+  page.change(renew); page.change(search); leave(); page.click(save);
+  page.active = renew;
+  core.retract("clicked", { label: "Save" });
+  leave();
+  assert.deepEqual([told(), core.features().changes], [["turned Auto-renew off", "set Search to knee"], 2], "another step was undone: these two stand");
+  core.retract("changed", { label: "Auto-renew" });           // the product turned it on again, the box keeps the focus
+  page.change(renew);
+  assert.deepEqual(told(), ["set Search to knee", "turned Auto-renew off"]);
+  core.retract("changed", { label: "Search" }); leave();
+  assert.deepEqual(told(), ["turned Auto-renew off"], "leaving it does not bring it back");
+  page.change(search); leave();
+  assert.deepEqual(told(), ["turned Auto-renew off", "set Search to knee"], "writing it again does");
+});
+
+test("choices: the same value again is nothing new, also from a control that says it twice; a radio is new after another one", () => {
+  const { page, core } = setup();
+  const plan = el(), pro = el(), team = el();
+  page.controls.set(plan, ctl(plan, { type: "select", label: "Plan", value: "Pro" }));
+  for (const [e, value] of [[pro, "Pro"], [team, "Team"]]) page.controls.set(e, ctl(e, { type: "radio", label: value, value, group: "Tier" }));
+  for (const e of [plan, plan, pro, pro, team, team, pro]) { page.change(e); page.advance(1000); }
+  assert.equal(core.features().changes, 4, "Pro in Plan, then Pro, Team, Pro");
+});
+
+test("choices: a list or radios gone through with the keys are one step, the last, and leaving ends the wait", () => {
+  const { page, core } = setup({}, { maxPoints: 4 });
+  const land = el(), pro = el(), team = el(), save = el(), billing = el(), box = el();
+  page.controls.set(land, ctl(land, { type: "select", label: "Country", value: "" }));
+  page.controls.set(box, ctl(box, { type: "checkbox", label: "Auto-renew", value: true }));
+  for (const [e, value] of [[pro, "Pro"], [team, "Team"]]) page.controls.set(e, ctl(e, { type: "radio", label: value, value, group: "Tier" }));
+  page.actions.set(save, { label: "Save", context: null, nav: null }); page.actions.set(billing, { label: "Billing", context: null, nav: "tab" });
+  const told = () => core.packet().points.map((p) => p.detail || p.label);
+  const pick = (e) => { page.input(e); page.change(e); };
+  const down = (e, key = "ArrowDown") => page.key(e, key), up = (e) => page.fire("keyup", { target: e });
+  const press = (e) => { page.fire("pointerdown", { target: e, pointerType: "mouse" }); page.click(e); };
+  press(save);
+  for (let i = 1; i <= 30; i++) { down(land); page.controls.set(land, ctl(land, { type: "select", label: "Country", value: "Land " + i })); pick(land); page.advance(i === 1 ? 500 : 33); }   // the first repeat of a held key comes late
+  page.advance(2000);
+  assert.deepEqual(told(), ["Home", "Save"], "the key is still down");
+  up(land); page.advance(300);
+  assert.deepEqual(told(), ["Home", "Save", "chose Land 30 in Country"]);
+  for (const e of [pro, team, pro, team]) { down(e); pick(e); up(e); page.advance(50); }
+  down(team, "Tab");
+  assert.deepEqual([told().slice(2), core.features().changes], [["chose Land 30 in Country", "chose Team in Tier"], 2], "Tab: they are done with it");
+  up(team); down(pro); pick(pro); up(pro); press(billing);
+  assert.deepEqual(told().slice(-2), ["chose Pro in Tier", "Billing"], "told where it was done");
+  down(box, " "); pick(box);
+  assert.equal(told().at(-1), "turned Auto-renew on", "a box is one choice, also with a key");
+  press(team); pick(team); page.advance(100); pick(pro); page.advance(100); pick(team);
+  assert.equal(core.features().changes, 7, "a pointer: each one, at once");
+});
+
+test("choices: radios without a name for their group are one step too", () => {
+  const { page, core } = setup();
+  const a = el(), b = el();
+  for (const [e, value] of [[a, "A"], [b, "B"]]) page.controls.set(e, ctl(e, { type: "radio", label: value, value }));
+  for (const e of [a, b, a]) { page.key(e, "ArrowDown"); page.input(e); page.change(e); page.fire("keyup", { target: e }); page.advance(50); }
+  page.advance(1000);
+  assert.deepEqual([points(core).slice(1).map((p) => p[1]), core.features().changes], [["A"], 1]);
+});
+
+test("choices: a list taken back to its empty option says nothing, and the choice after that is new", () => {
+  const { page, core } = setup();
+  const plan = el();
+  const go = (value) => { page.key(plan, "ArrowDown"); page.controls.set(plan, ctl(plan, { type: "select", label: "Plan", value })); page.input(plan); page.change(plan); page.fire("keyup", { target: plan }); };
+  go("Pro"); go(null); page.advance(1000);
+  assert.equal(core.features().changes, 0, "empty again before it was told");
+  go("Pro"); page.advance(1000); go(null); page.advance(1000); go("Pro"); page.advance(1000);
+  assert.equal(core.features().changes, 2, "chosen, emptied, chosen again");
+});
+
+test("choices: of two that wait, the one that moved last is told last", () => {
+  const { page, core } = setup();
+  const low = el(), high = el();
+  for (const [e, label] of [[low, "Lowest"], [high, "Highest"]]) page.controls.set(e, ctl(e, { type: "value", label, value: "5" }));
+  for (const e of [low, high, low]) { page.input(e); page.advance(50); }
+  page.advance(1000);
+  assert.deepEqual(points(core).slice(1).map((p) => p[1]), ["Highest", "Lowest"]);
+});
+
+test("choices: a click that no pointer made comes after the choice before it", () => {
+  const { page, core } = setup();
+  const sort = el(), save = el();
+  page.controls.set(sort, ctl(sort, { type: "select", label: "Sort", value: "Price" }));
+  page.actions.set(save, { label: "Save", context: null, nav: null });
+  page.key(sort, "ArrowDown"); page.change(sort); page.fire("keyup", { target: sort }); page.click(save); page.go("Billing");
+  assert.deepEqual(points(core).slice(1).map((p) => p[3] || p[1]), ["chose Price in Sort", "Save", "Billing"]);
+});
+
+test("choices: a list that sends its form by itself leaves no form unfinished", () => {
+  const { page, core } = setup();
+  const sort = el(), form = el();
+  page.controls.set(sort, ctl(sort, { type: "select", label: "Sort", value: "Price" }));
+  page.forms.set(sort, form); page.forms.set(form, form); page.formLabels.set(form, "Filter");
+  page.key(sort, "ArrowDown"); page.input(sort); page.change(sort); page.fire("submit", { target: form });   // the page sends it on change
+  page.fire("keyup", { target: sort }); page.advance(500); page.go("Billing");
+  assert.deepEqual(points(core).slice(1).map((p) => p[3] || p[1]), ["chose Price in Sort", "Billing"]);
+});
+
+test("choices: a slider that is left at once is told where it was moved", () => {
+  const { page, core } = setup();
+  const volume = el();
+  page.controls.set(volume, ctl(volume, { type: "value", label: "Volume", value: "60" }));
+  page.input(volume); page.advance(100); page.go("Billing");
+  assert.deepEqual(points(core).slice(1).map((p) => p[3] || p[1]), ["set Volume to 60", "Billing"]);
+});
+
+test("clear: a new story holds nothing from before, and what was seen before counts as new", () => {
+  const { page, core } = setup({ pointer: true });
+  const pro = el(), link = el(), faq = el(), form = el(), note = el(), search = el(), card = el();
+  page.controls.set(pro, ctl(pro, { type: "select", label: "Plan", value: "Pro" }));
+  page.actions.set(link, { label: "Terms", context: null, nav: null, link: true });
+  page.sectionList = [{ el: faq, label: "FAQ", context: null }];
+  page.controls.set(note, ctl(note, { label: "Note" })); page.forms.set(note, form); page.formLabels.set(form, "Contact");
+  page.controls.set(search, ctl(search, { label: "Search", len: 4, filled: true, value: "knee" }));
+  page.hovers.set(card, { label: "Card", context: null });
+  const told = () => core.packet().points.map((p) => p.detail || p.kind + " " + p.label);
+  const fresh = () => { core.clear(); return told(); };
+  page.go("Billing"); page.go("Plan"); page.show(faq, true); page.advance(2000); page.show(faq, false); page.advance(5000);
+  page.fire("pointermove", { target: card, hover: true }); page.advance(1500);
+  page.input(note); page.active = search; page.change(search);
+  page.change(pro); page.click(link); page.change(pro); page.advance(100);
+  assert.deepEqual(fresh(), ["navigated Plan"]);
+  page.fire("focusout", { target: search }); page.active = null; page.advance(1000);
+  assert.deepEqual(told(), ["navigated Plan"], "neither the choice nor the link that waited, nor a field they only leave now");
+  page.change(pro);
+  assert.deepEqual(told(), ["navigated Plan", "chose Pro in Plan"], "the same choice in the new story is told");
+  page.fire("pointermove", { target: card, hover: true }); page.advance(1500);
+  page.show(faq, true); page.advance(2000);
+  page.go("Billing"); page.go("Plan");
+  assert.deepEqual(told(), ["navigated Plan", "chose Pro in Plan", "considered Card", "read FAQ", "navigated Billing", "revisited Plan"]);
+});
+
+test("clear: everything that waits is let go before the first step of the new story is told", () => {
+  const { page, core, c } = setup();
+  const seats = el(), faq = el(), renew = el(), sec = el();
+  page.controls.set(seats, ctl(seats, { type: "value", label: "Seats", value: "3" }));
+  page.controls.set(renew, ctl(renew, { type: "checkbox", label: "Auto-renew", value: true }));
+  page.actions.set(faq, { label: "FAQ", context: null, nav: null, link: true });
+  page.sectionList = [{ el: sec, label: "Refunds", context: null }];
+  page.go("Plan"); page.show(sec, true); page.advance(1400);
+  page.change(seats); page.click(faq); page.input(renew);
+  const off = core.on("point", () => { off(); c.visit("Billing"); page.advance(1000); });
+  core.clear();
+  page.fire("pointerdown", { target: faq });                  // going on to something else does not bring any of it back
+  assert.deepEqual(points(core).map((p) => p[0] + " " + p[1]), ["navigated Plan", "navigated Billing"]);
+
+  const { page: p2, core: c2 } = setup({ tickMs: 250, readMs: 250 });
+  p2.sectionList = [{ el: sec, label: "Refunds", context: null }];
+  p2.go("Plan"); p2.advance(250); p2.show(sec, true); p2.advance(249);
+  const read = () => points(c2).some((p) => p[0] === "read");
+  c2.clear(); p2.show(sec, true); p2.advance(1);              // the browser says again that it is on screen
+  assert.equal(read(), false, "nobody reads a section in a thousandth of a second");
+  p2.advance(250);
+  assert.equal(read(), true);
 });
